@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Copy a directory tree while honoring .gitignore patterns."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Iterable, Iterator, List, Sequence
+
+INVERTED_CLASS_SPECIALS = {"!", "^"}
+GLOB_SPECIALS = set("*?[]")
+
+
+@dataclass(frozen=True)
+class IgnoreRule:
+    pattern: str
+    directory_only: bool
+    anchored: bool
+    negation: bool
+    origin_path: Path
+
+    def matches(self, rel_path: PurePosixPath, is_dir: bool) -> bool:
+        if self.directory_only and not is_dir:
+            return False
+
+        candidate = rel_path
+        if not self.anchored:
+            candidate = PurePosixPath(".") / candidate
+
+        if self.anchored or rel_path == PurePosixPath('.'):
+            targets: Iterable[PurePosixPath] = (candidate,)
+        else:
+            parts = candidate.parts
+            targets = (
+                PurePosixPath(*parts[i:])
+                for i in range(len(parts))
+            )
+
+        for target in targets:
+            if _match_pattern(target, self.pattern):
+                return True
+        return False
+
+
+def _has_glob_characters(pattern: str) -> bool:
+    return any(ch in GLOB_SPECIALS for ch in pattern)
+
+
+def _match_pattern(path: PurePosixPath, pattern: str) -> bool:
+    if not _has_glob_characters(pattern):
+        return str(path) == pattern
+    return path.match(pattern)
+
+
+def parse_gitignore(lines: Iterable[str], origin: Path) -> List[IgnoreRule]:
+    rules: List[IgnoreRule] = []
+    for raw_line in lines:
+        line = raw_line.rstrip('\n')
+        if not line or line.lstrip().startswith('#'):
+            continue
+
+        negation = line.startswith('!')
+        if negation:
+            line = line[1:]
+            if not line:
+                continue
+
+        directory_only = line.endswith('/')
+        if directory_only:
+            line = line[:-1]
+            if not line:
+                continue
+
+        anchored = line.startswith('/')
+        if anchored:
+            line = line[1:]
+
+        pattern = line
+        rules.append(
+            IgnoreRule(
+                pattern=pattern,
+                directory_only=directory_only,
+                anchored=anchored,
+                negation=negation,
+                origin_path=origin,
+            )
+        )
+    return rules
+
+
+def load_ignore_rules(path: Path) -> List[IgnoreRule]:
+    gitignore_path = path / '.gitignore'
+    if gitignore_path.is_file():
+        try:
+            return parse_gitignore(gitignore_path.read_text().splitlines(), path)
+        except OSError as exc:
+            print(f"Warning: failed to read {gitignore_path}: {exc}", file=sys.stderr)
+    return []
+
+
+def determine_skip(rel_path: PurePosixPath, is_dir: bool, rules: Sequence[IgnoreRule]) -> bool:
+    skip = False
+    for rule in rules:
+        if rule.matches(rel_path, is_dir):
+            skip = not rule.negation
+    return skip
+
+
+def copy_tree(src: Path, dst: Path) -> None:
+    if not src.is_dir():
+        raise ValueError(f"Source '{src}' is not a directory")
+
+    if dst.exists():
+        if not dst.is_dir():
+            raise ValueError(f"Destination '{dst}' exists and is not a directory")
+    else:
+        dst.mkdir(parents=True, exist_ok=True)
+
+    root_rules = load_ignore_rules(src)
+
+    stack: List[tuple[Path, List[IgnoreRule], PurePosixPath]] = [(src, root_rules, PurePosixPath(''))]
+
+    while stack:
+        current_path, current_rules, rel_dir = stack.pop()
+
+        target_dir = dst.joinpath(rel_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            entries = sorted(current_path.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            print(f"Warning: failed to list {current_path}: {exc}", file=sys.stderr)
+            continue
+
+        for entry in entries:
+            rel_path = PurePosixPath(os.path.relpath(entry, src))
+            is_dir = entry.is_dir()
+
+            rules = current_rules
+            if is_dir:
+                rules = current_rules + load_ignore_rules(entry)
+
+            if determine_skip(rel_path, is_dir, rules):
+                continue
+
+            target_path = dst.joinpath(rel_path)
+            if is_dir:
+                stack.append((entry, rules, rel_path))
+            else:
+                try:
+                    shutil.copy2(entry, target_path)
+                except OSError as exc:
+                    print(f"Warning: failed to copy {entry} -> {target_path}: {exc}", file=sys.stderr)
+
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Copy directory tree honoring .gitignore")
+    parser.add_argument('source', type=Path, help='Source directory')
+    parser.add_argument('destination', type=Path, help='Destination directory')
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str]) -> int:
+    args = parse_args(argv)
+    try:
+        copy_tree(args.source.resolve(), args.destination.resolve())
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

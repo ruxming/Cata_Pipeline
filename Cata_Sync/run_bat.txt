@@ -1,0 +1,5 @@
+py CopyAdd_v1.py D:\Cata_Dev_4060\Catai\  D:\CataShare_Thinkbook\5_Clone\Catai\
+python CopyAdd_v1.py D:\Catai_Dev_3080\  D:\CataShare_3080\5_Clone_@3080\
+
+pushd D:\Cata_Dev_Honor\Catai_MVP\Cata_Pipeline\Cata_Sync
+python CopyAdd_v1.py D:\Cata_Dev_Honor\Catai_MVP D:\CataShare_Honor\5_Clone_@Honor\Catai_MVP

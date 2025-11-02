@@ -1,0 +1,12 @@
+**/.git/
+desktop.ini
+windows-install
+venv311/
+**/__pycache__/
+**/node_modules/
+**/venv/
+**/venv*/
+*.pyc
+
+**/site-packages/
+**/.venv/
